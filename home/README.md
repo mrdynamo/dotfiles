@@ -104,6 +104,7 @@ Uses the runtime env from `env.zsh` rather than repeating chezmoi logic.
 When `DOTFILES_USE_WINDOWS_SSH=1`, it aliases:
 
 - `ssh` -> `ssh.exe`
+- `scp` -> `scp -S ssh.exe` (scp calls `/usr/bin/ssh` directly, bypassing the `ssh` alias)
 - `ssh-add` -> `ssh-add.exe`
 - `op` -> `op.exe`
 

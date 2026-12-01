@@ -15,6 +15,8 @@ alias zj=zellij
 ####################################################################################################
 alias ollama=ollama.exe
 alias op='op.exe'
+# scp spawns /usr/bin/ssh directly (ignores the ssh alias); route it through ssh.exe for the 1Password agent
+alias scp='scp -S ssh.exe'
 alias ssh='ssh.exe'
 alias ssh-add='ssh-add.exe'
 {{- end }}
