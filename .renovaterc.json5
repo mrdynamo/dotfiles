@@ -44,6 +44,34 @@
         'https://archive.ubuntu.com/ubuntu?suite=noble-security&components=main,universe&binaryArch=amd64',
       ],
     },
+    {
+      // dbus-user-session and dbus-bin are built from the same dbus source
+      // package and pinned to each other through exact-version Depends:
+      // dbus-user-session -> dbus-daemon (= V) | dbus-broker, and
+      // dbus-daemon -> dbus-bin (= V). A mixed pin set is not satisfiable
+      // through dbus-daemon, so apt either pulls in dbus-broker or the run
+      // script falls back to an unpinned install. Bump them in one PR.
+      description: 'Bump the Ubuntu dbus pins in lockstep',
+      matchFileNames: [
+        'home/dot_config/keyring/packages.ubuntu.conf',
+      ],
+      matchDepNames: [
+        'dbus-user-session',
+        'dbus-bin',
+      ],
+      groupName: 'dbus (ubuntu)',
+    },
+    {
+      description: 'Bump the Debian dbus pins in lockstep',
+      matchFileNames: [
+        'home/dot_config/keyring/packages.debian.conf',
+      ],
+      matchDepNames: [
+        'dbus-user-session',
+        'dbus-bin',
+      ],
+      groupName: 'dbus (debian)',
+    },
   ],
   mise: {
     managerFilePatterns: [
