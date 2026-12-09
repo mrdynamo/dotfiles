@@ -210,8 +210,8 @@ ensure_bus() {
     return 0
 }
 
-# The pinned versions live in the repo and Renovate bumps them; only the
-# packages that are missing are installed.
+# The pinned versions live in the repo and Renovate bumps them; packages that
+# are missing or older than the pin are installed (see ensure_packages).
 distro_pins() {
     local id=""
     if [[ -r /etc/os-release ]]; then
@@ -265,8 +265,16 @@ sudo_run() {
     sudo "$@"
 }
 
+# Install the pinned packages that are missing, and upgrade the ones that are
+# installed at an older version than the pin.
+#
+# The upgrade is what makes a Renovate bump reach a machine that already has
+# the packages: without it, merging a new pin changes nothing until the next
+# fresh install. A package that is already at the pin or NEWER is left alone,
+# because `apt upgrade` from the -security pocket can be ahead of Renovate, and
+# a pin is never a reason to downgrade.
 ensure_packages() {
-    local pins line pkg version missing=()
+    local pins line pkg version status installed missing=()
     pins="$(distro_pins)"
     if [[ -z "${pins}" || ! -f "${pins}" ]]; then
         return 0
@@ -275,7 +283,12 @@ ensure_packages() {
         [[ -z "${line}" || "${line}" == \#* ]] && continue
         pkg="${line%%=*}"
         version="${line#*=}"
-        if ! dpkg-query -W -f='${Status}' "${pkg}" 2>/dev/null | grep -q "ok installed"; then
+        status="$(dpkg-query -W -f='${Status}|${Version}' "${pkg}" 2>/dev/null)"
+        installed="${status#*|}"
+        if [[ "${status%%|*}" != *"ok installed" ]]; then
+            missing+=("${pkg}=${version}")
+        elif dpkg --compare-versions "${installed}" lt "${version}"; then
+            log "${pkg} ${installed} is older than the pin ${version}"
             missing+=("${pkg}=${version}")
         fi
     done <"${pins}"
@@ -292,7 +305,7 @@ ensure_packages() {
     # from a missing version. The privilege is settled once, up front, so that
     # the messages below are about the install and not about sudo.
     if ! sudo_run true; then
-        warn "the keyring packages are missing and root is not available; run this as root:"
+        warn "the keyring packages are missing or outdated and root is not available; run this as root:"
         warn "  apt-get install -y ${missing[*]%%=*}"
         return 1
     fi
