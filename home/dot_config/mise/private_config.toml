@@ -7,7 +7,7 @@ compile = false
 
 [tools]
 1password = "2.43.0"
-atuin = "18.27.0"
+atuin = "18.28.0"
 bat = "0.27.0"
 chezmoi = "2.75.0"
 claude = "2.1.345"
