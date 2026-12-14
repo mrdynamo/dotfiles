@@ -4,7 +4,14 @@
 # Refresh the dotfiles, the home-ops repo and its mise tools, then restart the
 # shell so any changed zsh config is loaded:
 #
-#   chezmoi update -> git pull home-ops -> cd home-ops -> mise install -> mise prune -> exec zsh
+#   chezmoi update -> git pull home-ops -> git pull the private repo -> cd home-ops
+#     -> mise install -> mise prune -> exec zsh
+#
+# The private repo (DEVUP_PRIVATE_REPO) holds notes that must not be public. It is
+# cloned at home-ops/.private/home-ops-private: home-ops ignores .private/, and other
+# local-only files can sit in .private/ beside the clone. devup pulls it, or clones
+# it when it's missing and gh can see the repo; a failed pull only warns. notesync
+# commits and pushes it.
 #
 # It is a function and not a script in ~/.local/bin because the cd has to
 # change the directory of this shell, not of a child process.
@@ -12,6 +19,8 @@
 # Machines without the home-ops clone (work machines) skip the pull and the cd,
 # and install the global mise tools from $HOME instead.
 : ${DEVUP_PROJECT_DIR:="$HOME/dev/home-ops"}
+: ${DEVUP_PRIVATE_REPO:="mrdynamo/home-ops-private"}
+: ${DEVUP_PRIVATE_DIR:="$DEVUP_PROJECT_DIR/.private/home-ops-private"}
 
 devup() {
   emulate -L zsh
@@ -25,6 +34,20 @@ devup() {
     print -P "%F{blue}==>%f git pull ($DEVUP_PROJECT_DIR)"
     git -C "$DEVUP_PROJECT_DIR" pull --ff-only || { print -u2 "devup: git pull failed"; return 1 }
 
+    # Private notes. A failed pull (uncommitted edits that clash, or a diverged
+    # clone) warns instead of stopping devup; notesync sorts it out.
+    local priv="$DEVUP_PRIVATE_DIR"
+    if [[ -d "$priv/.git" ]]; then
+      print -P "%F{blue}==>%f git pull ($priv)"
+      git -C "$priv" pull --ff-only \
+        || print -u2 -P "%F{yellow}devup: private repo pull failed (uncommitted or diverged notes?); run notesync%f"
+    elif (( $+commands[gh] )) && gh repo view "$DEVUP_PRIVATE_REPO" >/dev/null 2>&1; then
+      print -P "%F{blue}==>%f clone $DEVUP_PRIVATE_REPO -> $priv"
+      mkdir -p "${priv:h}" || return 1
+      gh repo clone "$DEVUP_PRIVATE_REPO" "$priv" -- -q \
+        || print -u2 "devup: clone of the private notes failed; continuing"
+    fi
+
     cd "$DEVUP_PROJECT_DIR" || return 1
     print -P "%F{blue}==>%f mise install && mise prune"
     mise install && mise prune --yes || { print -u2 "devup: mise failed"; return 1 }
@@ -37,6 +60,24 @@ devup() {
   # working directory carries over to the new shell.
   print -P "%F{green}==>%f done; restarting zsh"
   exec zsh
+}
+
+####################################################################################################
+## notesync - commit and push the private repo in home-ops/.private/home-ops-private
+####################################################################################################
+# Run at the end of a session on any machine. Commits everything with the host
+# name and time, rebases onto the other machine's pushes, then pushes. A rebase
+# conflict stops here: fix the file, then git -C <dir> rebase --continue.
+notesync() {
+  emulate -L zsh
+  local priv="$DEVUP_PRIVATE_DIR"
+  [[ -d "$priv/.git" ]] || { print -u2 "notesync: $priv is not a clone (run devup)"; return 1 }
+  git -C "$priv" add -A
+  git -C "$priv" diff --cached --quiet \
+    || git -C "$priv" commit -q -m "notes: ${HOST%%.*} $(date '+%F %H:%M')" || return 1
+  git -C "$priv" pull --rebase -q || { print -u2 "notesync: pull --rebase failed; resolve in $priv"; return 1 }
+  git -C "$priv" push -q || { print -u2 "notesync: push failed"; return 1 }
+  print -P "%F{green}notesync:%f $priv is up to date"
 }
 
 ####################################################################################################
@@ -65,7 +106,8 @@ fnhelp() {
   (( found )) || { print -u2 "fnhelp: nothing matches '$1'"; return 1 }
 }
 _fn_register fnhelp "[name|filter] - list custom functions, or show help for one"
-_fn_register devup  "- chezmoi update, pull home-ops, mise install/prune, restart zsh"
+_fn_register devup  "- chezmoi update, pull home-ops and its private notes, mise install/prune, restart zsh"
+_fn_register notesync "- commit, pull --rebase and push the private repo in home-ops/.private/home-ops-private"
 
 ####################################################################################################
 ## Trivy operator helpers (view-only, nothing here mutates the cluster)
