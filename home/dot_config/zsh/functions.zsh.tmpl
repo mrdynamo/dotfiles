@@ -65,19 +65,85 @@ devup() {
 ####################################################################################################
 ## notesync - commit and push the private repo in home-ops/.private/home-ops-private
 ####################################################################################################
-# Run at the end of a session on any machine. Commits everything with the host
-# name and time, rebases onto the other machine's pushes, then pushes. A rebase
-# conflict stops here: fix the file, then git -C <dir> rebase --continue.
+# Run at the end of a session on any machine. Commits everything, rebases onto
+# the other machine's pushes, then pushes. A rebase conflict stops here: fix the
+# file, then git -C <dir> rebase --continue.
+#
+#   notesync               subject built from the changed files, e.g.
+#                            notes: add gateway-ecmp-fastpath-resets
+#                            notes: update 54 files in claude/memory
+#   notesync <message>     your own subject
+#   notesync -a            subject written by Claude from the staged diff; falls
+#                          back to the automatic one if the call fails
+#
+# The body always lists the changed files (git --name-status) and the host.
+# -a sends the staged diff, which is private, to Claude Haiku through the API
+# endpoint in ~/.claude/settings.json (NOTESYNC_MODEL=<model> to pick another).
 notesync() {
   emulate -L zsh
-  local priv="$DEVUP_PRIVATE_DIR"
+  _fn_help_guard notesync "$1" && return
+  local use_claude=0
+  [[ "$1" == -a ]] && { use_claude=1; shift }
+  local priv="$DEVUP_PRIVATE_DIR" msg="$*"
   [[ -d "$priv/.git" ]] || { print -u2 "notesync: $priv is not a clone (run devup)"; return 1 }
   git -C "$priv" add -A
-  git -C "$priv" diff --cached --quiet \
-    || git -C "$priv" commit -q -m "notes: ${HOST%%.*} $(date '+%F %H:%M')" || return 1
+  if ! git -C "$priv" diff --cached --quiet; then
+    if [[ -z "$msg" ]] && (( use_claude )); then
+      print -P "%F{blue}notesync:%f asking Claude for a commit message"
+      msg="$(_notesync_claude_subject "$priv")" \
+        || print -u2 -P "%F{yellow}notesync: Claude call failed; using the automatic message%f"
+    fi
+    [[ -n "$msg" ]] || msg="$(_notesync_auto_subject "$priv")"
+    git -C "$priv" commit -q -m "$msg" \
+      -m "$(git -C "$priv" diff --cached --name-status | tr '\t' ' ')" \
+      -m "host: ${HOST%%.*}" || return 1
+    print -r -- "notesync: committed: $msg"
+  fi
   git -C "$priv" pull --rebase -q || { print -u2 "notesync: pull --rebase failed; resolve in $priv"; return 1 }
   git -C "$priv" push -q || { print -u2 "notesync: push failed"; return 1 }
   print -P "%F{green}notesync:%f $priv is up to date"
+}
+
+# Subject from the staged file list. MEMORY.md is left out of the names because
+# it changes with every memory. Up to 3 files are named; more are counted per
+# folder. The verb is add/remove/update from the git status letters.
+_notesync_auto_subject() {
+  emulate -L zsh
+  local -a files named st
+  files=(${(f)"$(git -C "$1" diff --cached --name-only)"})
+  named=(${files:#(*/|)MEMORY.md})
+  (( ${#named} )) || named=($files)
+  st=(${(f)"$(git -C "$1" diff --cached --name-status -- $named | cut -c1)"})
+  local verb=update
+  [[ -z ${st:#A} ]] && verb=add
+  [[ -z ${st:#D} ]] && verb=remove
+  if (( ${#named} <= 3 )); then
+    print -r -- "notes: $verb ${(j:, :)${(@)named:t:r}}"
+  else
+    local -a dirs=() f
+    for f in $files; do dirs+=("${${f:h}/#%./root}"); done
+    print -r -- "notes: $verb ${#named} files in ${(j:, :)${(@u)dirs}}"
+  fi
+}
+
+# Subject from Claude: no tools, no MCP servers, no saved session, user
+# settings only (for the API endpoint), run outside any project so no
+# CLAUDE.md or project memory is loaded. Diff capped at ~60 KB. Haiku by
+# default: a one-line subject doesn't need the session's default model.
+_notesync_claude_subject() {
+  emulate -L zsh
+  (( $+commands[claude] )) || return 1
+  local -a model=(--model "${NOTESYNC_MODEL:-haiku}")
+  local out
+  out="$({ git -C "$1" diff --cached --stat; print; git -C "$1" diff --cached --no-color -U1 | head -c 60000; } \
+    | (cd "${TMPDIR:-/tmp}" && claude -p --tools "" --strict-mcp-config --no-session-persistence \
+        --disable-slash-commands --setting-sources user $model \
+        "Write one git commit subject line for the staged changes in this private notes repository (planning docs and Claude Code memory files). The diff is on stdin. Imperative mood, at most 65 characters, no trailing period, no quotes, no prefix. Reply with the subject line only.") 2>/dev/null)" \
+    || return 1
+  local -a lines=(${(f)out})
+  out="${${lines[1]//[\`\"]/}#notes: }"
+  [[ -n "${out// /}" ]] || return 1
+  print -r -- "notes: ${out[1,72]}"
 }
 
 ####################################################################################################
@@ -107,7 +173,7 @@ fnhelp() {
 }
 _fn_register fnhelp "[name|filter] - list custom functions, or show help for one"
 _fn_register devup  "- chezmoi update, pull home-ops and its private notes, mise install/prune, restart zsh"
-_fn_register notesync "- commit, pull --rebase and push the private repo in home-ops/.private/home-ops-private"
+_fn_register notesync "[-a] [message] - commit (message from the changed files, yours, or Claude with -a), pull --rebase and push the private repo"
 
 ####################################################################################################
 ## Trivy operator helpers (view-only, nothing here mutates the cluster)
