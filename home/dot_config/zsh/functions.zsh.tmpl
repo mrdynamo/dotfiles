@@ -76,7 +76,8 @@ devup() {
 #   notesync -a            subject written by Claude from the staged diff; falls
 #                          back to the automatic one if the call fails
 #
-# The body always lists the changed files (git --name-status) and the host.
+# The body always lists the changed files (git --name-status), the host and the
+# local time with its UTC offset.
 # -a sends the staged diff, which is private, to Claude Haiku through the API
 # endpoint in ~/.claude/settings.json (NOTESYNC_MODEL=<model> to pick another).
 notesync() {
@@ -96,7 +97,7 @@ notesync() {
     [[ -n "$msg" ]] || msg="$(_notesync_auto_subject "$priv")"
     git -C "$priv" commit -q -m "$msg" \
       -m "$(git -C "$priv" diff --cached --name-status | tr '\t' ' ')" \
-      -m "host: ${HOST%%.*}" || return 1
+      -m "host: ${HOST%%.*}"$'\n'"time: $(date '+%Y-%m-%d %H:%M:%S %z')" || return 1
     print -r -- "notesync: committed: $msg"
   fi
   git -C "$priv" pull --rebase -q || { print -u2 "notesync: pull --rebase failed; resolve in $priv"; return 1 }
