@@ -11,7 +11,7 @@
 # cloned at home-ops/.private/home-ops-private: home-ops ignores .private/, and other
 # local-only files can sit in .private/ beside the clone. devup pulls it, or clones
 # it when it's missing and gh can see the repo; a failed pull only warns. notesync
-# commits and pushes it.
+# commits and pushes it; notestatus shows what notesync would do.
 #
 # It is a function and not a script in ~/.local/bin because the cd has to
 # change the directory of this shell, not of a child process.
@@ -148,6 +148,66 @@ _notesync_claude_subject() {
 }
 
 ####################################################################################################
+## notestatus - what notesync would do in home-ops/.private/home-ops-private
+####################################################################################################
+# Read-only: fetches, then lists uncommitted changes (untracked files included,
+# since notesync runs add -A), commits not pushed, commits not pulled, and a
+# rebase left stopped by notesync.
+#
+#   notestatus             fetch first, so ahead/behind is current
+#   notestatus -n          no fetch (offline); ahead/behind is from the last fetch
+#
+# Exit status: 0 clean and in sync, 1 something to sync, 2 error. So
+#   notestatus -n || notesync
+# syncs only when needed.
+notestatus() {
+  emulate -L zsh
+  _fn_help_guard notestatus "$1" && return
+  local priv="$DEVUP_PRIVATE_DIR"
+  [[ -d "$priv/.git" ]] || { print -u2 "notestatus: $priv is not a clone (run devup)"; return 2 }
+  if [[ "$1" != -n ]]; then
+    git -C "$priv" fetch -q 2>/dev/null \
+      || print -u2 -P "%F{yellow}notestatus: fetch failed; ahead/behind is from the last fetch%f"
+  fi
+
+  local pending=0
+  if [[ -d "$priv/.git/rebase-merge" || -d "$priv/.git/rebase-apply" ]]; then
+    print -P "%F{red}notestatus:%f rebase in progress; fix it, then git -C $priv rebase --continue"
+    pending=1
+  fi
+
+  local -a changes=(${(f)"$(git -C "$priv" status --porcelain)"})
+  if (( ${#changes} )); then
+    print -P "%F{yellow}notestatus:%f ${#changes} uncommitted change(s)"
+    git -C "$priv" status --short
+    pending=1
+  fi
+
+  local counts
+  if counts="$(git -C "$priv" rev-list --left-right --count '@{u}...HEAD' 2>/dev/null)"; then
+    local behind=${counts%%[[:space:]]*} ahead=${counts##*[[:space:]]}
+    if (( ahead )); then
+      print -P "%F{yellow}notestatus:%f $ahead commit(s) not pushed"
+      git -C "$priv" --no-pager log --oneline '@{u}..HEAD'
+      pending=1
+    fi
+    if (( behind )); then
+      print -P "%F{yellow}notestatus:%f $behind commit(s) to pull"
+      git -C "$priv" --no-pager log --oneline 'HEAD..@{u}'
+      pending=1
+    fi
+  else
+    print -u2 -P "%F{yellow}notestatus: no upstream branch; can't compare with the remote%f"
+  fi
+
+  if (( pending )); then
+    print -P "%F{yellow}notestatus:%f run notesync"
+    return 1
+  fi
+  print -P "%F{green}notestatus:%f $priv is clean and in sync"
+}
+
+####################################################################################################
 ## fnhelp - help for the custom functions in this file
 ####################################################################################################
 # Each function registers a one-line usage + description in _FN_HELP.
@@ -175,6 +235,7 @@ fnhelp() {
 _fn_register fnhelp "[name|filter] - list custom functions, or show help for one"
 _fn_register devup  "- chezmoi update, pull home-ops and its private notes, mise install/prune, restart zsh"
 _fn_register notesync "[-a] [message] - commit (message from the changed files, yours, or Claude with -a), pull --rebase and push the private repo"
+_fn_register notestatus "[-n] - show uncommitted changes and unpushed/unpulled commits in the private repo (-n: no fetch); exit 1 if notesync has work"
 
 ####################################################################################################
 ## Trivy operator helpers (view-only, nothing here mutates the cluster)
